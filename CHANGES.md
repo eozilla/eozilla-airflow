@@ -17,6 +17,12 @@
   Regenerate existing DAGs and rebuild their images together.
 - The main task of a generated DAG runs only the main step. Before, it ran all
   steps of the workflow, which then ran again in their own tasks.
+- Job IDs of the Airflow service now have the form `<dag_id>:<run_id>`. This makes
+  runs started in Airflow and runs of DAGs with `__` in their ID accessible.
+  Job IDs saved from earlier versions are no longer valid.
+- The Airflow service lists all processes and jobs instead of only the first 50
+  processes and the oldest 50 jobs of each. Jobs of DAGs that were removed from
+  Airflow's DAGs folder are now listed too.
 - Generated Dockerfiles now place `run_step.py` in `/app`, where generated DAGs
   expect it, instead of in `workdir`.
 - The results of jobs that run generated DAGs are keyed by output name and no

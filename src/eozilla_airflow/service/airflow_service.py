@@ -5,6 +5,7 @@
 import datetime
 import logging
 import os
+from collections.abc import Iterator
 from typing import Any, Optional
 
 import fastapi
@@ -12,6 +13,7 @@ from airflow_client.client import (
     ApiClient,
     ApiException,
     Configuration,
+    DAGResponse,
     DAGRunPatchBody,
     DAGRunPatchStates,
     DAGRunResponse,
@@ -44,6 +46,12 @@ from .tokens import TokenProvider, create_token_provider
 _log = logging.getLogger(__name__)
 
 DEFAULT_AIRFLOW_BASE_URL = "http://localhost:8080"
+
+PAGE_SIZE = 100
+"""Entries per request. By default, Airflow returns no more than 100."""
+
+ALL_DAGS = "~"
+"""Airflow's wildcard for requesting the runs of all DAGs."""
 
 
 class AirflowService(ServiceBase):
@@ -87,15 +95,7 @@ class AirflowService(ServiceBase):
     ) -> ProcessList:
         processes: list[ProcessSummary] = []
         try:
-            dag_collection = self.airflow_dag_api.get_dags(
-                exclude_stale=True,
-                limit=None,
-                owners=None,  # TODO important, get for current user only
-            )
-        except ApiException as e:
-            raise ServiceException(e.status, detail=e.reason, exception=e) from e
-        if dag_collection and dag_collection.dags:
-            for dag in dag_collection.dags:
+            for dag in self._get_dags():
                 # https://github.com/apache/airflow-client-python/blob/main/airflow_client/client/models/dag_response.py
                 processes.append(
                     ProcessSummary(
@@ -105,6 +105,8 @@ class AirflowService(ServiceBase):
                         description=dag.description,
                     )
                 )
+        except ApiException as e:
+            raise ServiceException(e.status, detail=e.reason, exception=e) from e
         return ProcessList(
             processes=processes,
             links=[self.get_self_link(request, "get_processes")],
@@ -182,34 +184,49 @@ class AirflowService(ServiceBase):
 
     async def get_jobs(self, request: fastapi.Request, *args, **kwargs) -> JobList:
         try:
-            dag_collection = self.airflow_dag_api.get_dags(
-                exclude_stale=True,
-                limit=None,
-                owners=None,  # TODO important, get for current user only
-            )
+            jobs = [
+                self.dag_run_to_job_info(dag_run) for dag_run in self._get_dag_runs()
+            ]
         except ApiException as e:
             raise ServiceException(
                 e.status, detail=e.reason, exception=e, is_job_problem=True
             ) from e
-
-        jobs: list[JobInfo] = []
-        for dag in dag_collection.dags:
-            try:
-                dag_run_collection = self.airflow_dag_run_api.get_dag_runs(dag.dag_id)
-            except ApiException as e:
-                raise ServiceException(
-                    e.status, e.reason, exception=e, is_job_problem=True
-                ) from e
-            jobs.extend(
-                self.dag_run_to_job_info(dag_run)
-                for dag_run in dag_run_collection.dag_runs
-            )
         return JobList(jobs=jobs, links=[self.get_self_link(request, name="get_jobs")])
 
+    def _get_dags(self) -> Iterator[DAGResponse]:
+        api = self.airflow_dag_api
+        offset = 0
+        while True:
+            page = api.get_dags(
+                exclude_stale=True,
+                limit=PAGE_SIZE,
+                offset=offset,
+                order_by="dag_id",
+                owners=None,  # TODO important, get for current user only
+            )
+            yield from page.dags
+            offset += len(page.dags)
+            if not page.dags or offset >= page.total_entries:
+                return
+
+    def _get_dag_runs(self) -> Iterator[DAGRunResponse]:
+        api = self.airflow_dag_run_api
+        offset = 0
+        while True:
+            # Ordered by ID, runs created meanwhile are added to the end and
+            # don't shift the pages.
+            page = api.get_dag_runs(
+                ALL_DAGS, limit=PAGE_SIZE, offset=offset, order_by="id"
+            )
+            yield from page.dag_runs
+            offset += len(page.dag_runs)
+            if not page.dag_runs or offset >= page.total_entries:
+                return
+
     async def get_job(self, job_id: str, *args, **kwargs) -> JobInfo:
-        dag_id = self.get_dag_id_from_job_id(job_id)
+        dag_id, dag_run_id = self.parse_job_id(job_id)
         try:
-            dag_run = self.airflow_dag_run_api.get_dag_run(dag_id, job_id)
+            dag_run = self.airflow_dag_run_api.get_dag_run(dag_id, dag_run_id)
         except ApiException as e:
             raise ServiceException(
                 e.status, e.reason, exception=e, is_job_problem=True
@@ -217,14 +234,14 @@ class AirflowService(ServiceBase):
         return self.dag_run_to_job_info(dag_run)
 
     async def dismiss_job(self, job_id: str, *args, **kwargs) -> JobInfo:
-        dag_id = self.get_dag_id_from_job_id(job_id)
+        dag_id, dag_run_id = self.parse_job_id(job_id)
         dag_run_patch = DAGRunPatchBody(
             note="Cancelled", state=DAGRunPatchStates.FAILED
         )
         try:
             # TODO: check if this really works
             dag_run = self.airflow_dag_run_api.patch_dag_run(
-                dag_id, job_id, dag_run_patch
+                dag_id, dag_run_id, dag_run_patch
             )
         except ApiException as e:
             raise ServiceException(
@@ -239,26 +256,26 @@ class AirflowService(ServiceBase):
         return job_info
 
     async def get_job_results(self, job_id: str, *args, **kwargs) -> JobResults:
-        dag_id = self.get_dag_id_from_job_id(job_id)
+        dag_id, dag_run_id = self.parse_job_id(job_id)
         try:
             try:
                 # Generated DAGs push a mapping of output names to values.
-                results = self._get_final_xcom(dag_id, job_id, JOB_RESULTS_XCOM_KEY)
+                results = self._get_final_xcom(dag_id, dag_run_id, JOB_RESULTS_XCOM_KEY)
                 if isinstance(results, dict):
                     return JobResults(results)
             except ApiException as e:
                 if e.status != 404:
                     raise
             # Other DAGs just return a value, which may itself be a mapping.
-            return_value = self._get_final_xcom(dag_id, job_id, "return_value")
+            return_value = self._get_final_xcom(dag_id, dag_run_id, "return_value")
         except ApiException as e:
             raise ServiceException(e.status, e.reason, exception=e) from e
         return JobResults({"return_value": return_value})  # type: ignore[dict-item]
 
-    def _get_final_xcom(self, dag_id: str, job_id: str, xcom_key: str) -> Any:
+    def _get_final_xcom(self, dag_id: str, dag_run_id: str, xcom_key: str) -> Any:
         xcom_entry = self.airflow_xcom_api.get_xcom_entry(
             dag_id=dag_id,
-            dag_run_id=job_id,
+            dag_run_id=dag_run_id,
             task_id=FINAL_STEP_ID,
             xcom_key=xcom_key,
         )
@@ -270,14 +287,28 @@ class AirflowService(ServiceBase):
         self._exec_count += 1
         return f"{dag_id}__{logical_time.strftime('%Y%m%d%H%M%S')}_{self._exec_count}"
 
-    @classmethod
-    def get_dag_id_from_job_id(cls, job_id):
-        return job_id.split("__", maxsplit=1)[0]
+    @staticmethod
+    def new_job_id(dag_id: str, dag_run_id: str) -> str:
+        """Combine both IDs because DAG run IDs are only unique within their DAG."""
+        return f"{dag_id}:{dag_run_id}"
+
+    @staticmethod
+    def parse_job_id(job_id: str) -> tuple[str, str]:
+        """Split a job ID into DAG ID and DAG run ID.
+
+        DAG run IDs may contain colons, but DAG IDs can't.
+        """
+        dag_id, _, dag_run_id = job_id.partition(":")
+        if not dag_id or not dag_run_id:
+            raise ServiceException(
+                404, detail=f"Job {job_id!r} not found", is_job_problem=True
+            )
+        return dag_id, dag_run_id
 
     @classmethod
     def dag_run_to_job_info(cls, dag_run: DAGRunResponse) -> JobInfo:
         return JobInfo(
-            jobID=dag_run.dag_run_id,
+            jobID=cls.new_job_id(dag_run.dag_id, dag_run.dag_run_id),
             processID=dag_run.dag_id,
             status=cls.dag_run_state_to_job_status(dag_run.state),
             progress=None,  # check, it seems we have no good option here

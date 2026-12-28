@@ -167,7 +167,7 @@ def run_job(process_id: str, inputs: dict[str, Any], tmp_path, monkeypatch) -> A
     api = SimpleNamespace(get_xcom_entry=get_xcom_entry)
     with patch.object(AirflowService, "airflow_xcom_api", api):
         results = asyncio.run(
-            AirflowService(title="test").get_job_results(f"{process_id}__1")
+            AirflowService(title="test").get_job_results(f"{process_id}:run_1")
         )
     return results.model_dump(mode="json")
 

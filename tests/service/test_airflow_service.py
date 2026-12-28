@@ -5,11 +5,13 @@
 import unittest
 import warnings
 from unittest import IsolatedAsyncioTestCase, TestCase
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import fastapi
 import requests
-from airflow_client.client import ApiException
+from airflow_client.client import ApiException, DAGRunResponse
+from fastapi.testclient import TestClient
 
 from eozilla_airflow.service import DEFAULT_AIRFLOW_BASE_URL, AirflowService, service
 from gavicore.models.core import (
@@ -170,7 +172,7 @@ class JobResultsTest(IsolatedAsyncioTestCase):
 
         api = MagicMock(**{"get_xcom_entry.side_effect": get_xcom_entry})
         with patch.object(AirflowService, "airflow_xcom_api", api):
-            results = await AirflowService(title="t").get_job_results("dag__1")
+            results = await AirflowService(title="t").get_job_results("dag:run_1")
         return results.model_dump(mode="json")
 
     async def test_named_outputs(self):
@@ -195,6 +197,125 @@ class JobResultsTest(IsolatedAsyncioTestCase):
                 with self.assertRaises(ServiceException) as cm:
                     await self.get_results(xcoms)
                 self.assertEqual(cm.exception.status_code, status)
+
+
+class FakeAirflow:
+    """Stand-in for the DAG and DAG run APIs with Airflow's page limits."""
+
+    def __init__(self, runs: dict[str, list[str]]):
+        self.dag_ids = sorted(runs)
+        self.runs = [(dag_id, run_id) for dag_id in runs for run_id in runs[dag_id]]
+        self.num_requests = 0
+
+    def _get_page(self, items: list, limit: int | None, offset: int | None) -> list:
+        self.num_requests += 1
+        offset = offset or 0
+        return items[offset : offset + min(limit or 50, 100)]
+
+    def get_dags(self, *, limit=None, offset=None, **_kwargs):
+        dags = [
+            SimpleNamespace(dag_id=dag_id, dag_display_name=dag_id, description=None)
+            for dag_id in self._get_page(self.dag_ids, limit, offset)
+        ]
+        return SimpleNamespace(dags=dags, total_entries=len(self.dag_ids))
+
+    def get_dag_runs(self, dag_id, *, limit=None, offset=None, **_kwargs):
+        runs = [run for run in self.runs if dag_id in ("~", run[0])]
+        page = [self._new_run(*run) for run in self._get_page(runs, limit, offset)]
+        return SimpleNamespace(dag_runs=page, total_entries=len(runs))
+
+    def get_dag_run(self, dag_id, dag_run_id):
+        if (dag_id, dag_run_id) not in self.runs:
+            raise ApiException(status=404, reason="Not Found")
+        return self._new_run(dag_id, dag_run_id)
+
+    def patch_dag_run(self, dag_id, dag_run_id, _body):
+        return self.get_dag_run(dag_id, dag_run_id)
+
+    def trigger_dag_run(self, dag_id, body):
+        self.runs.append((dag_id, body.dag_run_id))
+        return self._new_run(dag_id, body.dag_run_id)
+
+    def get_xcom_entry(self, *, dag_id, dag_run_id, **_kwargs):
+        self.get_dag_run(dag_id, dag_run_id)
+        value = {"run": [dag_id, dag_run_id]}
+        return SimpleNamespace(actual_instance=SimpleNamespace(value=value))
+
+    @staticmethod
+    def _new_run(dag_id, dag_run_id):
+        return DAGRunResponse.model_construct(
+            dag_id=dag_id, dag_run_id=dag_run_id, state="success"
+        )
+
+
+class JobsAndProcessesTest(TestCase):
+    """Test the service through Wraptile's HTTP API."""
+
+    def start(self, runs: dict[str, list[str]]) -> tuple[FakeAirflow, TestClient]:
+        airflow = FakeAirflow(runs)
+        for name in ("airflow_dag_api", "airflow_dag_run_api", "airflow_xcom_api"):
+            patcher = patch.object(AirflowService, name, airflow)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        app.dependency_overrides[get_service] = lambda: AirflowService(title="t")
+        self.addCleanup(app.dependency_overrides.pop, get_service, None)
+        return airflow, TestClient(app)
+
+    def test_every_listed_job_can_be_used(self):
+        manual_run = "manual__2026-12-28T15:00:00.123456+00:00"
+        runs = {"primes": [manual_run, "run_1"], "my__dag": [manual_run, "my__dag__1"]}
+        _, client = self.start(runs)
+
+        jobs = client.get("/jobs").json()["jobs"]
+
+        self.assertEqual(len({job["jobID"] for job in jobs}), 4)
+        for job in jobs:
+            with self.subTest(job_id=job["jobID"]):
+                url = f"/jobs/{job['jobID']}"
+                dag_id, run_id = job["jobID"].split(":", 1)
+                self.assertEqual(job["processID"], dag_id)
+                self.assertEqual(client.get(url).json()["jobID"], job["jobID"])
+                self.assertEqual(
+                    client.get(f"{url}/results").json(), {"run": [dag_id, run_id]}
+                )
+                dismissed = client.delete(url).json()
+                self.assertEqual(dismissed["jobID"], job["jobID"])
+                self.assertEqual(dismissed["status"], "dismissed")
+
+    def test_started_job_can_be_found(self):
+        _, client = self.start({"my__dag": []})
+        response = client.post("/processes/my__dag/execution", json={"inputs": {}})
+        job_id = response.json()["jobID"]
+        self.assertTrue(job_id.startswith("my__dag:"))
+        self.assertEqual(client.get(f"/jobs/{job_id}").status_code, 200)
+
+    def test_invalid_job_ids(self):
+        _, client = self.start({"primes": ["run_1"]})
+        for job_id in ("primes", "primes:", ":run_1", "primes:run_2"):
+            with self.subTest(job_id=job_id):
+                self.assertEqual(client.get(f"/jobs/{job_id}").status_code, 404)
+
+    def test_lists_are_complete(self):
+        for count, num_requests in ((0, 1), (1, 1), (100, 1), (101, 2), (250, 3)):
+            with self.subTest(count=count):
+                runs = {f"dag_{i:03}": ["run_1"] for i in range(count)}
+                airflow, client = self.start(runs)
+
+                processes = client.get("/processes").json()["processes"]
+                self.assertEqual([p["id"] for p in processes], list(runs))
+                self.assertEqual(airflow.num_requests, num_requests)
+
+                jobs = client.get("/jobs").json()["jobs"]
+                self.assertEqual([j["processID"] for j in jobs], list(runs))
+                self.assertEqual(airflow.num_requests, 2 * num_requests)
+
+    def test_listing_errors(self):
+        airflow, client = self.start({})
+        error = ApiException(status=403, reason="Forbidden")
+        airflow.get_dags = airflow.get_dag_runs = MagicMock(side_effect=error)
+        for path in ("/processes", "/jobs"):
+            with self.subTest(path=path):
+                self.assertEqual(client.get(path).status_code, 403)
 
 
 class ServiceRegistrationTest(TestCase):
