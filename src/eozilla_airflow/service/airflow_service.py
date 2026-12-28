@@ -34,6 +34,7 @@ from gavicore.models.core import (
     ProcessRequest,
     ProcessSummary,
 )
+from eozilla_airflow.constants import JOB_RESULTS_XCOM_KEY
 from procodile.workflow import FINAL_STEP_ID
 from wraptile.exceptions import ServiceException
 from wraptile.services.base import ServiceBase
@@ -239,21 +240,31 @@ class AirflowService(ServiceBase):
 
     async def get_job_results(self, job_id: str, *args, **kwargs) -> JobResults:
         dag_id = self.get_dag_id_from_job_id(job_id)
-        return_value: Optional[Any] = None
         try:
-            xcom_entry = self.airflow_xcom_api.get_xcom_entry(
-                dag_id=dag_id,
-                dag_run_id=job_id,
-                task_id=FINAL_STEP_ID,
-                xcom_key="return_value",
-            )
-            if xcom_entry is not None and xcom_entry.actual_instance is not None:
-                return_value = xcom_entry.actual_instance.value
+            try:
+                # Generated DAGs push a mapping of output names to values.
+                results = self._get_final_xcom(dag_id, job_id, JOB_RESULTS_XCOM_KEY)
+                if isinstance(results, dict):
+                    return JobResults(results)
+            except ApiException as e:
+                if e.status != 404:
+                    raise
+            # Other DAGs just return a value, which may itself be a mapping.
+            return_value = self._get_final_xcom(dag_id, job_id, "return_value")
         except ApiException as e:
             raise ServiceException(e.status, e.reason, exception=e) from e
-        # TODO: use keys from output definitions, if provided.
-        #   Otherwise, "return_value" is correct.
         return JobResults({"return_value": return_value})  # type: ignore[dict-item]
+
+    def _get_final_xcom(self, dag_id: str, job_id: str, xcom_key: str) -> Any:
+        xcom_entry = self.airflow_xcom_api.get_xcom_entry(
+            dag_id=dag_id,
+            dag_run_id=job_id,
+            task_id=FINAL_STEP_ID,
+            xcom_key=xcom_key,
+        )
+        if xcom_entry is None or xcom_entry.actual_instance is None:
+            return None
+        return xcom_entry.actual_instance.value
 
     def new_dag_run_id(self, dag_id: str, logical_time: datetime.datetime):
         self._exec_count += 1

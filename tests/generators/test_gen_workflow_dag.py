@@ -57,7 +57,6 @@ def test_generate_airflow_dag_from_workflow():
     )
     start_date = (datetime.now() - timedelta(days=1)).date().isoformat()
     assert dag_code == _format_dag_code(
-        "import json\n"
         "from datetime import datetime\n"
         "\n"
         "from airflow import DAG\n"
@@ -84,12 +83,12 @@ def test_generate_airflow_dag_from_workflow():
         '        task_id="first_step",\n'
         '        image="example:latest",\n'
         '        cmds=["python", "/app/run_step.py"],\n'
-        "        arguments=[json.dumps({\n"
-        '            "func_module": "tests.generators.test_gen_workflow_dag",\n'
-        '            "func_qualname": "first_step",\n'
-        '            "inputs": {"id": "{{ params.id }}"},\n'
-        "            \"output_keys\": ['a'],\n"
-        "        })],\n"
+        "        arguments=[\n"
+        '            \'{"func_module": "tests.generators.test_gen_workflow_dag", \'\n'
+        '            \'"func_qualname": "first_step", \'\n'
+        "            '\"inputs\": {\"id\": {{ params[\\'id\\'] | tojson }}}, '\n"
+        '            \'"output_keys": ["a"]}\'\n'
+        "        ],\n"
         "        do_xcom_push=True,\n"
         "    )\n"
         "\n"
@@ -98,13 +97,12 @@ def test_generate_airflow_dag_from_workflow():
         '        task_id="second_step",\n'
         '        image="example:latest",\n'
         '        cmds=["python", "/app/run_step.py"],\n'
-        "        arguments=[json.dumps({\n"
-        '            "func_module": "tests.generators.test_gen_workflow_dag",\n'
-        '            "func_qualname": "second_step",\n'
-        '            "inputs": {"id": "{{ '
-        "ti.xcom_pull(task_ids='first_step')['a'] }}\"},\n"
-        "            \"output_keys\": ['return_value'],\n"
-        "        })],\n"
+        "        arguments=[\n"
+        '            \'{"func_module": "tests.generators.test_gen_workflow_dag", \'\n'
+        '            \'"func_qualname": "second_step", \'\n'
+        "            '\"inputs\": {\"id\": {{ ti.xcom_pull(task_ids=\\'first_step\\')[\\'a\\'] | tojson }}}, '\n"
+        '            \'"output_keys": ["return_value"]}\'\n'
+        "        ],\n"
         "        do_xcom_push=True,\n"
         "    )\n"
         "\n"
@@ -113,20 +111,22 @@ def test_generate_airflow_dag_from_workflow():
         '        task_id="third_step",\n'
         '        image="example:latest",\n'
         '        cmds=["python", "/app/run_step.py"],\n'
-        "        arguments=[json.dumps({\n"
-        '            "func_module": "tests.generators.test_gen_workflow_dag",\n'
-        '            "func_qualname": "third_step",\n'
-        '            "inputs": {"id": "{{ '
-        "ti.xcom_pull(task_ids='second_step')['return_value'] }}\"},\n"
-        "            \"output_keys\": ['return_value'],\n"
-        "        })],\n"
+        "        arguments=[\n"
+        '            \'{"func_module": "tests.generators.test_gen_workflow_dag", \'\n'
+        '            \'"func_qualname": "third_step", \'\n'
+        "            '\"inputs\": {\"id\": {{ ti.xcom_pull(task_ids=\\'second_step\\')[\\'return_value\\'] | tojson }}}, '\n"
+        '            \'"output_keys": ["return_value"]}\'\n'
+        "        ],\n"
         "        do_xcom_push=True,\n"
         "    )\n"
         "\n"
         "\n"
         "    def _final_step_callable(ti, upstream_task_id):\n"
-        "        return ti.xcom_pull(task_ids=upstream_task_id)\n"
-        "    \n"
+        "        results = ti.xcom_pull(task_ids=upstream_task_id)\n"
+        "        # Wraptile reads the job results, keyed by output name, from this XCom.\n"
+        '        ti.xcom_push(key="job_results", value=results)\n'
+        "        return results\n"
+        "\n"
         '    tasks["__procodile_final_step__"] = PythonOperator(\n'
         '        task_id="__procodile_final_step__",\n'
         "        python_callable=_final_step_callable,\n"

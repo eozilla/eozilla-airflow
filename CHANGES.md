@@ -12,4 +12,13 @@
 - `airflow-image` builds one image for the whole registry and installs
   packages given by `--local-package` and `--requirement`.
   It no longer looks for Eozilla packages in the working directory.
+- Generated DAGs pass inputs to their steps as JSON. This fixes `False`, `None`,
+  lists, and strings that contain quotes, line breaks, or numbers.
+  Regenerate existing DAGs and rebuild their images together.
+- The main task of a generated DAG runs only the main step. Before, it ran all
+  steps of the workflow, which then ran again in their own tasks.
+- Generated Dockerfiles now place `run_step.py` in `/app`, where generated DAGs
+  expect it, instead of in `workdir`.
+- The results of jobs that run generated DAGs are keyed by output name and no
+  longer nested in an additional `return_value`.
 

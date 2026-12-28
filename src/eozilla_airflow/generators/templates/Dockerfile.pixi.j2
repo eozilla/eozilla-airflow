@@ -40,7 +40,7 @@ COPY --from=build {{ workdir }}/{{ packages_dirname }} {{ workdir }}/{{ packages
 COPY --from=build {{ workdir }}/pyproject.toml     {{ workdir }}/pyproject.toml
 COPY --from=build {{ workdir }}/pixi.lock          {{ workdir }}/pixi.lock
 
-COPY ./run_step.py {{ workdir }}/run_step.py
+COPY ./run_step.py {{ run_step_path }}
 {% if runtime_commands %}
 
 {% for cmd in runtime_commands %}
@@ -55,4 +55,4 @@ ENV LD_LIBRARY_PATH="$PIXI_ENV/lib:$LD_LIBRARY_PATH"
 ENV PROJ_DATA="$PIXI_ENV/share/proj"
 ENV XDG_CACHE_HOME="{{ workdir }}/cache"
 
-ENTRYPOINT ["python", "{{ workdir }}/run_step.py"]
+ENTRYPOINT ["python", "{{ run_step_path }}"]

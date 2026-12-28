@@ -26,21 +26,21 @@ INPUT_PREFIX = "STEP_INPUT_"
 def coerce_inputs(func: Callable[..., Any], inputs: dict[str, Any]) -> dict[str, Any]:
     """Cast Airflow XCom inputs to the types declared in the signature of `func`.
 
-    Airflow renders all Jinja {{ params.* }} as strings, so numeric params
-    arrive as str even when declared as float/int in the process function.
-    Pydantic models (e.g. PathRef) arrive as dicts after XCom round-trip.
-    We use the function's type hints (with Annotated stripped) to coerce them.
+    Generated DAGs pass inputs as JSON, so most values already have the right
+    type. Pydantic models (e.g. PathRef) arrive as dicts, and strings may be
+    given for parameters declared as int, float, or bool. We use the function's
+    type hints (with Annotated stripped) to convert those.
 
-    Coercion is best-effort: if introspection fails for any reason (e.g. a
-    forward reference that can't be resolved at runtime) we fall back to
-    JSON-parsing string values so that "5.0" → 5.0, "true" → True, etc.
+    All other values are passed on unchanged. In particular, a string is never
+    converted unless the type hint asks for it, so "123" stays "123". This also
+    applies if the type hints can't be resolved.
     """
     try:
         # include_extras=False strips Annotated[X, ...] → X so we get the
         # bare type (e.g. float) rather than Annotated[float, Field(...)].
         hints = typing.get_type_hints(func, include_extras=False)
     except Exception:
-        hints = {}  # fall through to json.loads fallback below
+        hints = {}  # pass values on unchanged
 
     coerced: dict[str, Any] = {}
     for key, value in inputs.items():
@@ -49,12 +49,12 @@ def coerce_inputs(func: Callable[..., Any], inputs: dict[str, Any]) -> dict[str,
             continue
         hint = hints.get(key)
         if hint in _SCALAR_TYPES and isinstance(value, str):
-            coerced[key] = hint(value)
+            coerced[key] = _parse_bool(value) if hint is bool else hint(value)
         elif (model_cls := _pydantic_type(hint)) and not isinstance(value, model_cls):
             if isinstance(value, str):
-                # Airflow Jinja renders dict XCom/param values as Python repr
-                # strings (single-quoted, None not null). Try JSON first, then
-                # ast.literal_eval to recover the dict before model construction.
+                # The value may be a dict serialized as JSON or as a Python repr
+                # (single-quoted, None not null). Recover it before model
+                # construction.
                 try:
                     value = json.loads(value)
                 except (json.JSONDecodeError, ValueError):
@@ -78,17 +78,21 @@ def coerce_inputs(func: Callable[..., Any], inputs: dict[str, Any]) -> dict[str,
                     raise
                 (inner_value,) = value.values()
                 coerced[key] = model_cls.model_validate(inner_value)
-        elif isinstance(value, str):
-            # Fallback: JSON-parse strings that look like non-string scalars.
-            # "5.0" → 5.0, "true" → True, but "dummy" stays "dummy".
-            try:
-                parsed = json.loads(value)
-                coerced[key] = parsed if not isinstance(parsed, str) else value
-            except (json.JSONDecodeError, ValueError):
-                coerced[key] = value
         else:
             coerced[key] = value
     return coerced
+
+
+def _parse_bool(value: str) -> bool:
+    """Parse a boolean; `bool(value)` would be true for any non-empty string."""
+    try:
+        return {"true": True, "1": True, "false": False, "0": False}[value.lower()]
+    except KeyError:
+        raise ValueError(f"Invalid boolean value: {value!r}") from None
+
+
+def _is_workflow(obj: Any) -> bool:
+    return hasattr(getattr(obj, "registry", None), "main")
 
 
 def resolve_function(module_name: str, qualname: str):
@@ -98,13 +102,12 @@ def resolve_function(module_name: str, qualname: str):
     ``"MyClass.my_method"``, resolved via gavicore's
     ``import_value("module:qualname", ...)``.
 
-    If the final segment of *qualname* is ``"function"`` and it can't be
-    resolved directly but the parent object is a procodile Workflow (which
-    stores its main callable in registry.main), the main function is
-    extracted from the registry instead. This handles both old procodile
-    builds (no .function property) and new ones transparently.
+    If the result is a procodile Workflow, its main function is returned, because
+    generated DAGs run the other steps as separate tasks. The same applies if
+    *qualname* ends with ``".function"`` and its parent is a Workflow.
     """
     importlib.import_module(module_name)  # let ImportError propagate as-is
+    obj: Any
     try:
         obj = import_value(f"{module_name}:{qualname}", type=object, name="step target")
     except ValueError as e:
@@ -124,16 +127,17 @@ def resolve_function(module_name: str, qualname: str):
         except ValueError as pe:
             raise AttributeError(str(pe)) from pe
 
-        if not (hasattr(parent, "registry") and hasattr(parent.registry, "main")):
+        if not _is_workflow(parent):
             raise AttributeError(str(e)) from e
+        obj = parent
 
-        try:
-            main_id = next(iter(parent.registry.main))
-        except StopIteration:
-            raise AttributeError(
-                f"Workflow registry has no main step (attr={attr!r})"
-            ) from None
-        obj = parent.registry.main[main_id].function
+    # The decorator that defines a workflow replaces the main function by the
+    # Workflow. Calling that would run all steps, but this is just the main one.
+    if _is_workflow(obj):
+        main_step = next(iter(obj.registry.main.values()), None)
+        if main_step is None:
+            raise AttributeError(f"Workflow {qualname!r} has no main step")
+        obj = main_step.function
 
     # If the resolved object is a procodile Step (has a .function attribute
     # holding the original callable), use the bare function so that calling it

@@ -2,6 +2,7 @@
 #  Permissions are hereby granted under the terms of the Apache 2.0 License:
 #  https://opensource.org/license/apache-2-0.
 
+from eozilla_airflow.constants import JOB_RESULTS_XCOM_KEY
 from eozilla_airflow.generators.models import TaskIR
 
 from .base_handler import OperatorHandler
@@ -26,8 +27,11 @@ class SyntheticPythonsOperatorHandler(OperatorHandler):
 
         return f"""
     def _final_step_callable(ti, upstream_task_id):
-        return ti.xcom_pull(task_ids=upstream_task_id)
-    
+        results = ti.xcom_pull(task_ids=upstream_task_id)
+        # Wraptile reads the job results, keyed by output name, from this XCom.
+        ti.xcom_push(key="{JOB_RESULTS_XCOM_KEY}", value=results)
+        return results
+
     tasks["{task.id}"] = PythonOperator(
         task_id="{task.id}",
         python_callable=_final_step_callable,

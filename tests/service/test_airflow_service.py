@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 
 import fastapi
 import requests
+from airflow_client.client import ApiException
 
 from eozilla_airflow.service import DEFAULT_AIRFLOW_BASE_URL, AirflowService, service
 from gavicore.models.core import (
@@ -19,6 +20,7 @@ from gavicore.models.core import (
     ProcessList,
 )
 from gavicore.util.testing import set_env
+from wraptile.exceptions import ServiceException
 from wraptile.main import app
 from wraptile.provider import ServiceProvider, get_service
 from wraptile.services.base import ServiceBase
@@ -154,6 +156,45 @@ class AirflowTokenProviderWiringTest(TestCase):
         mock_create.assert_called_once()
         self.assertEqual(mock_create.call_args.args[0], DEFAULT_AIRFLOW_BASE_URL)
         self.assertEqual(mock_create.return_value.get_token.call_count, 2)
+
+
+class JobResultsTest(IsolatedAsyncioTestCase):
+    """The service reads job results from XComs of the final task."""
+
+    async def get_results(self, xcoms: dict):
+        def get_xcom_entry(*, xcom_key, **_kwargs):
+            value = xcoms.get(xcom_key, ApiException(status=404, reason="Not Found"))
+            if isinstance(value, ApiException):
+                raise value
+            return MagicMock(**{"actual_instance.value": value})
+
+        api = MagicMock(**{"get_xcom_entry.side_effect": get_xcom_entry})
+        with patch.object(AirflowService, "airflow_xcom_api", api):
+            results = await AirflowService(title="t").get_job_results("dag__1")
+        return results.model_dump(mode="json")
+
+    async def test_named_outputs(self):
+        outputs = {"a": 1, "b": "x"}
+        results = await self.get_results(
+            {"job_results": outputs, "return_value": outputs}
+        )
+        self.assertEqual(results, outputs)
+
+    async def test_plain_return_value(self):
+        for value in ([2, 3], {"threshold": 0.5}):
+            with self.subTest(value=value):
+                results = await self.get_results({"return_value": value})
+                self.assertEqual(results, {"return_value": value})
+
+    async def test_api_errors(self):
+        for xcoms, status in (
+            ({}, 404),
+            ({"job_results": ApiException(status=403, reason="Forbidden")}, 403),
+        ):
+            with self.subTest(status=status):
+                with self.assertRaises(ServiceException) as cm:
+                    await self.get_results(xcoms)
+                self.assertEqual(cm.exception.status_code, status)
 
 
 class ServiceRegistrationTest(TestCase):

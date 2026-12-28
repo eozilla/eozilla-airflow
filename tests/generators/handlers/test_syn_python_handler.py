@@ -43,8 +43,11 @@ class TestSyntheticPythonsOperatorHandler(unittest.TestCase):
 
         expected = """
     def _final_step_callable(ti, upstream_task_id):
-        return ti.xcom_pull(task_ids=upstream_task_id)
-    
+        results = ti.xcom_pull(task_ids=upstream_task_id)
+        # Wraptile reads the job results, keyed by output name, from this XCom.
+        ti.xcom_push(key="job_results", value=results)
+        return results
+
     tasks["__procodile_final_step__"] = PythonOperator(
         task_id="__procodile_final_step__",
         python_callable=_final_step_callable,

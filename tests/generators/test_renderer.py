@@ -27,7 +27,7 @@ class TestRenderHeader(unittest.TestCase):
 
         self.assertIn("\nfrom airflow import DAG", header)
         self.assertIn("from airflow.models.param import Param", header)
-        self.assertIn("import json", header)
+        self.assertNotIn("import json", header)
 
     def test_k8s_import_not_present_without_volumes_or_secrets(self):
         header = "\n".join(render_header(needs_k8s=False))
@@ -81,13 +81,13 @@ class TestRenderDagOpen(unittest.TestCase):
 class TestRenderTaskInputs(unittest.TestCase):
     def test_param_input(self):
         result = render_task_inputs({"x": "param:id"})
-        self.assertEqual(result, '"x": "{{ params.id }}"')
+        self.assertEqual(result, "\"x\": {{ params['id'] | tojson }}")
 
     def test_xcom_input(self):
         result = render_task_inputs({"y": "xcom:task1:out"})
         self.assertEqual(
             result,
-            "\"y\": \"{{ ti.xcom_pull(task_ids='task1')['out'] }}\"",
+            "\"y\": {{ ti.xcom_pull(task_ids='task1')['out'] | tojson }}",
         )
 
     def test_invalid_input_raises(self):

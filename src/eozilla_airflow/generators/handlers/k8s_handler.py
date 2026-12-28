@@ -2,6 +2,9 @@
 #  Permissions are hereby granted under the terms of the Apache 2.0 License:
 #  https://opensource.org/license/apache-2-0.
 
+import json
+
+from eozilla_airflow.constants import RUN_STEP_PATH
 from eozilla_airflow.generators.models import TaskIR
 
 from .base_handler import OperatorHandler
@@ -23,7 +26,15 @@ class KubernetesOperatorHandler(OperatorHandler):
     def render(self, task: TaskIR) -> str:
         from eozilla_airflow.generators.renderer import render_task_inputs
 
-        inputs = render_task_inputs(task.inputs)
+        # Jinja expressions insert JSON values, so they must not be quoted. The
+        # payload is therefore a template string rather than a json.dumps() call.
+        payload = [
+            f'{{"func_module": {json.dumps(task.func_module)}, ',
+            f'"func_qualname": {json.dumps(task.func_qualname)}, ',
+            f'"inputs": {{{render_task_inputs(task.inputs)}}}, ',
+            f'"output_keys": {json.dumps(task.outputs)}}}',
+        ]
+        arguments = "\n            ".join(repr(part) for part in payload)
 
         env_from_block = ""
         if task.env_from_secrets:
@@ -88,13 +99,10 @@ class KubernetesOperatorHandler(OperatorHandler):
     tasks["{task.id}"] = KubernetesPodOperator(
         task_id="{task.id}",
         image="{task.image}",
-        cmds=["python", "/app/run_step.py"],
-        arguments=[json.dumps({{
-            "func_module": "{task.func_module}",
-            "func_qualname": "{task.func_qualname}",
-            "inputs": {{{inputs}}},
-            "output_keys": {task.outputs},
-        }})],{env_from_block}{resources_block}{volumes_block}{volume_mounts_block}{node_selector_block}{tolerations_block}
+        cmds=["python", "{RUN_STEP_PATH}"],
+        arguments=[
+            {arguments}
+        ],{env_from_block}{resources_block}{volumes_block}{volume_mounts_block}{node_selector_block}{tolerations_block}
         do_xcom_push=True,
     )
 """

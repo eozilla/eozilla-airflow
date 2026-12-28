@@ -2,6 +2,7 @@
 #  Permissions are hereby granted under the terms of the Apache 2.0 License:
 #  https://opensource.org/license/apache-2-0.
 
+import json
 from datetime import datetime, timedelta
 from keyword import iskeyword
 
@@ -119,7 +120,6 @@ def _render_toleration(t: Toleration) -> str:
 
 def render_header(needs_k8s: bool = False) -> list[str]:
     lines = [
-        "import json",
         "from datetime import datetime",
         "\nfrom airflow import DAG",
         "from airflow.models.param import Param",
@@ -167,20 +167,26 @@ def render_dag_params(params: dict[str, dict]) -> str:
 
 
 def render_task_inputs(inputs: dict[str, str]) -> str:
-    lines: list[str] = []
+    """Render the members of a JSON object as a Jinja template.
+
+    The `tojson` filter keeps the types of the values and escapes strings.
+    """
+    items: list[str] = []
 
     for name, value in inputs.items():
         if value.startswith("param:"):
             param_name = value.removeprefix("param:")
-            expr = f"{{{{ params.{param_name} }}}}"
+            expr = f"{{{{ params[{param_name!r}] | tojson }}}}"
 
         elif value.startswith("xcom:"):
             _, task_id, output_key = value.split(":", 2)
-            expr = f"{{{{ ti.xcom_pull(task_ids='{task_id}')['{output_key}'] }}}}"
+            expr = (
+                f"{{{{ ti.xcom_pull(task_ids='{task_id}')['{output_key}'] | tojson }}}}"
+            )
 
         else:
             raise ValueError(f"Unknown input reference: {value}")
 
-        lines.append(f'"{name}": "{expr}"')
+        items.append(f"{json.dumps(name)}: {expr}")
 
-    return ",\n".join(lines)
+    return ", ".join(items)

@@ -39,13 +39,12 @@ class TestKubernetesOperatorHandler(unittest.TestCase):
         task_id="main",
         image="my-image",
         cmds=["python", "/app/run_step.py"],
-        arguments=[json.dumps({
-            "func_module": "my.module",
-            "func_qualname": "my_func",
-            "inputs": {"x": "{{ params.x }}",
-"y": "{{ ti.xcom_pull(task_ids=\'second_step\')[\'y\'] }}"},
-            "output_keys": [\'out\'],
-        })],
+        arguments=[
+            '{"func_module": "my.module", '
+            '"func_qualname": "my_func", '
+            '"inputs": {"x": {{ params[\\'x\\'] | tojson }}, "y": {{ ti.xcom_pull(task_ids=\\'second_step\\')[\\'y\\'] | tojson }}}, '
+            '"output_keys": ["out"]}'
+        ],
         do_xcom_push=True,
     )
 """

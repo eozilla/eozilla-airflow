@@ -126,8 +126,12 @@ class TestCoerceInputs(unittest.TestCase):
         def func(flag: bool):
             pass
 
-        result = coerce_inputs(func, {"flag": "True"})
-        self.assertEqual(result["flag"], True)
+        for value, expected in {"True": True, "false": False, "0": False}.items():
+            with self.subTest(value=value):
+                result = coerce_inputs(func, {"flag": value})
+                self.assertIs(result["flag"], expected)
+        with self.assertRaisesRegex(ValueError, "Invalid boolean value: 'maybe'"):
+            coerce_inputs(func, {"flag": "maybe"})
 
     def test_no_coercion_when_already_correct_type(self):
         def func(a: int):
@@ -162,12 +166,12 @@ class TestCoerceInputs(unittest.TestCase):
         result = coerce_inputs(func, {"a": None})
         self.assertIsNone(result["a"])
 
-    def test_json_fallback_parses_numeric_string(self):
-        def func(x):  # no annotation — falls through to json.loads fallback
+    def test_strings_are_not_parsed_without_matching_type_hint(self):
+        def func(x, y: str, z: str | None):
             pass
 
-        result = coerce_inputs(func, {"x": "5.0"})
-        self.assertEqual(result["x"], 5.0)
+        inputs = {"x": "5.0", "y": "123", "z": "null"}
+        self.assertEqual(coerce_inputs(func, inputs), inputs)
 
     def test_coerces_dict_to_pydantic_model(self):
         class MyModel(BaseModel):
@@ -315,8 +319,10 @@ class TestResolveFunction(unittest.TestCase):
         workflow = types.SimpleNamespace(registry=registry)
         self._make_module("_test_resolve_registry", my_workflow=workflow)
 
-        result = resolve_function("_test_resolve_registry", "my_workflow.function")
-        self.assertIs(result, step_func)
+        for qualname in ("my_workflow", "my_workflow.function"):
+            with self.subTest(qualname=qualname):
+                result = resolve_function("_test_resolve_registry", qualname)
+                self.assertIs(result, step_func)
 
     def test_procodile_empty_registry_raises_attribute_error(self):
         registry = types.SimpleNamespace(main={})

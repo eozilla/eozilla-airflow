@@ -123,7 +123,7 @@ them.  The corresponding `COPY` instruction goes in `runtime_commands`.
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `package_manager` | `str` | `"pixi"` | Package manager to use. Only `"pixi"` is currently supported. |
-| `workdir` | `str` | `"/opt/pixi"` | `WORKDIR` in both stages. All env files and the entry point live here. |
+| `workdir` | `str` | `"/opt/pixi"` | `WORKDIR` in both stages. All env files live here. The entry point is always `/app/run_step.py`, where generated DAGs expect it. |
 | `output_dir` | `Path` | `Path("image")` | Directory where the build context is assembled. Recreated on every call. |
 | `packages_dir` | `Path \| None` | `None` | Directory of local path-dependencies to copy into the build context. |
 | `extra_files` | `dict[str, Path] \| None` | `None` | Extra files/dirs to add to the build context. Keys are names inside `output_dir`. |

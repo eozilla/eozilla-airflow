@@ -126,7 +126,8 @@ class TestDockerfileContent:
         monkeypatch.chdir(_workspace(tmp_path))
         _, content = _gen(tmp_path)
         lines = [l for l in content.splitlines() if l.strip()]
-        assert lines[-1] == 'ENTRYPOINT ["python", "/opt/pixi/run_step.py"]'
+        assert lines[-1] == 'ENTRYPOINT ["python", "/app/run_step.py"]'
+        assert "COPY ./run_step.py /app/run_step.py" in lines
 
     def test_default_pixi_version(self, tmp_path, monkeypatch):
         monkeypatch.chdir(_workspace(tmp_path))

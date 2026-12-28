@@ -13,6 +13,8 @@ else:
 
 from jinja2 import Environment, PackageLoader
 
+from eozilla_airflow.constants import RUN_STEP_PATH
+
 _SUPPORTED_PACKAGE_MANAGERS = ("pixi",)
 
 
@@ -48,8 +50,9 @@ def generate(
         package_manager: Package manager to use.  Currently only ``"pixi"``
             is supported.
         workdir: Absolute path used as ``WORKDIR`` in both build and runtime
-            stages.  All environment files and the entry point are placed
-            under this path inside the image.  Defaults to ``/opt/pixi``.
+            stages.  All environment files are placed under this path inside
+            the image.  Defaults to ``/opt/pixi``.  The entry point is always
+            ``/app/run_step.py``, where generated DAGs expect it.
         output_dir: Directory where the build context is assembled.  Recreated
             from scratch on every call.
         packages_dir: Path to the directory containing local path-dependencies
@@ -179,6 +182,7 @@ def generate(
         pixi_version=pixi_version,
         pixi_env=pixi_env,
         workdir=workdir,
+        run_step_path=RUN_STEP_PATH,
         packages_dirname=packages_dir.name if packages_dir else None,
         has_packages_dir=has_packages_dir,
         build_commands=build_commands or [],
