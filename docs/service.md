@@ -15,7 +15,7 @@ Then run the Wraptile server with the local Airflow instance (assuming
 the local Airflow webserver runs on http://localhost:8080):
 
 ```commandline
-pixi run wraptile run -- airflow --airflow-password=a8e7f4bb230
+pixi run --as-is wraptile run -- airflow --airflow-password=a8e7f4bb230
 ```
 
 The possible options are

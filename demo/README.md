@@ -77,8 +77,11 @@ With Airflow running, start the Wraptile server in a second terminal, also in
 the `demo` directory:
 
 ```bash
-pixi run wraptile run --port 8008 -- airflow --airflow-password=<password>
+pixi run --as-is wraptile run --port 8008 -- airflow --airflow-password=<password>
 ```
+
+`--as-is` skips reinstalling the local packages, which can fail if another pixi
+command starts at the same time.
 
 List the demo DAGs as processes and run one in a third terminal:
 
