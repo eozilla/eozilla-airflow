@@ -12,3 +12,4 @@ site/
 /image/
 .airflow/
 /generated-dags/
+.ipynb_checkpoints/
